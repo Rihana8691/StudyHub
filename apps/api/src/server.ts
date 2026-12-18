@@ -1,4 +1,6 @@
-
+import { db } from "./db/index.js";
+import { courses, courseMembers } from "./db/schema.js";
+import { eq, or } from "drizzle-orm";
 import "dotenv/config";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
@@ -46,6 +48,33 @@ app.get(
     return {
       message: "You are authenticated!",
       userId: request.user.id,
+    };
+  }
+);
+app.get(
+  "/courses",
+  {
+    preHandler: authenticate,
+  },
+  async (request) => {
+    const userId = request.user.id;
+
+    const userCourses = await db
+      .select()
+      .from(courses)
+      .leftJoin(
+        courseMembers,
+        eq(courses.id, courseMembers.courseId)
+      )
+      .where(
+        or(
+          eq(courses.createdBy, userId),
+          eq(courseMembers.userId, userId)
+        )
+      );
+
+    return {
+      courses: userCourses,
     };
   }
 );
