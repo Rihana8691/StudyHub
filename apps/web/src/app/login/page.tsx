@@ -26,6 +26,7 @@ const handleLogin = async () => {
       setMessage(error.message);
       return;
     }
+    console.log("Access token:", data.session?.access_token);
 
     const response = await fetch(
       `${process.env.NEXT_PUBLIC_API_URL}/protected`,
