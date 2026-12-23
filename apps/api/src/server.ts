@@ -12,6 +12,7 @@ import cors from "@fastify/cors";
 import { authenticate } from "./middleware/authenticate.js";
 
 
+
 const app = Fastify({
   logger: true,
 });
@@ -65,8 +66,60 @@ app.get(
     const userId = request.user.id;
 
     const userCourses = await db
-      .select()
+      .select({
+        course: courses,
+        progressStatus: courseProgress.status,
+      })
       .from(courses)
+      .leftJoin(
+        courseMembers,
+        eq(courses.id, courseMembers.courseId)
+      )
+      .leftJoin(
+        courseProgress,
+        and(
+          eq(courseProgress.courseId, courses.id),
+          eq(courseProgress.userId, userId)
+        )
+      )
+      .where(
+        or(
+          eq(courses.createdBy, userId),
+          eq(courseMembers.userId, userId)
+        )
+      );
+
+    return {
+      courses: userCourses.map(({ course, progressStatus }) => ({
+        ...course,
+        progressStatus: progressStatus ?? "in_progress",
+      })),
+    };
+  }
+);
+app.get(
+  "/courses/history",
+  {
+    preHandler: authenticate,
+  },
+  async (request) => {
+    const userId = request.user.id;
+
+    const completedCourses = await db
+      .select({
+        course: courses,
+        progressStatus: courseProgress.status,
+        completedAt: courseProgress.completedAt,
+      })
+      .from(courses)
+      .innerJoin(
+        courseProgress,
+        and(
+          eq(courseProgress.courseId, courses.id),
+          eq(courseProgress.userId, userId),
+          eq(courseProgress.status, "completed")
+        )
+      )
       .leftJoin(
         courseMembers,
         eq(courses.id, courseMembers.courseId)
@@ -79,7 +132,13 @@ app.get(
       );
 
     return {
-      courses: userCourses,
+      courses: completedCourses.map(
+        ({ course, progressStatus, completedAt }) => ({
+          ...course,
+          progressStatus,
+          completedAt,
+        })
+      ),
     };
   }
 );
@@ -304,6 +363,52 @@ app.post<{ Params: { id: string } }>(
 
     return {
       message: "Course marked as completed",
+      progress,
+    };
+  }
+);
+app.post<{ Params: { id: string } }>(
+  "/courses/:id/reopen",
+  {
+    preHandler: authenticate,
+    schema: {
+      params: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+        },
+      },
+    },
+  },
+  async (request, reply) => {
+    const userId = request.user.id;
+    const courseId = request.params.id;
+
+    const [progress] = await db
+      .update(courseProgress)
+      .set({
+        status: "in_progress",
+        completedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(courseProgress.courseId, courseId),
+          eq(courseProgress.userId, userId),
+          eq(courseProgress.status, "completed")
+        )
+      )
+      .returning();
+
+    if (!progress) {
+      return reply.code(404).send({
+        message: "Completed course progress not found",
+      });
+    }
+
+    return {
+      message: "Course reopened successfully",
       progress,
     };
   }
