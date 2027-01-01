@@ -6,6 +6,7 @@ import {
   timestamp,
   pgEnum,
   primaryKey,
+  boolean,
 } from "drizzle-orm/pg-core";
 
 // Course type
@@ -68,6 +69,7 @@ export const courseMembers = pgTable(
     userId: uuid("user_id").notNull(),
 
     role: memberRoleEnum("role").notNull(),
+    canDelete: boolean("can_delete").notNull().default(false),
 
     createdAt: timestamp("created_at", {
       withTimezone: true,

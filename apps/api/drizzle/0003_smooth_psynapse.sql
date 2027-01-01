@@ -1,0 +1,1 @@
+ALTER TABLE "course_members" ADD COLUMN "can_delete" boolean DEFAULT false NOT NULL;
