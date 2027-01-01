@@ -5,7 +5,7 @@ import {
   courseMembers,
   courseProgress,
 } from "./db/schema.js";
-import { eq, or, and } from "drizzle-orm";
+import { eq, or, and , isNull} from "drizzle-orm";
 import "dotenv/config";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
@@ -83,11 +83,17 @@ app.get(
         )
       )
       .where(
-        or(
-          eq(courses.createdBy, userId),
-          eq(courseMembers.userId, userId)
-        )
-      );
+  and(
+    or(
+      eq(courses.createdBy, userId),
+      eq(courseMembers.userId, userId)
+    ),
+    or(
+      isNull(courseProgress.status),
+      eq(courseProgress.status, "in_progress")
+    )
+  )
+);
 
     return {
       courses: userCourses.map(({ course, progressStatus }) => ({
@@ -292,6 +298,152 @@ app.patch<{ Params: { id: string }; Body: { title: string } }>(
     return {
       message: "Course updated successfully",
       course: updatedCourse,
+    };
+  }
+);
+app.delete<{ Params: { id: string } }>(
+  "/courses/:id",
+  {
+    preHandler: authenticate,
+    schema: {
+      params: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+        },
+      },
+    },
+  },
+  async (request, reply) => {
+    const userId = request.user.id;
+    const courseId = request.params.id;
+
+    // 1. Check whether the course exists.
+    const [course] = await db
+      .select({
+        id: courses.id,
+        createdBy: courses.createdBy,
+      })
+      .from(courses)
+      .where(eq(courses.id, courseId))
+      .limit(1);
+
+    if (!course) {
+      return reply.code(404).send({
+        message: "Course not found",
+      });
+    }
+
+    // 2. Check whether the requester is the creator.
+    const isCreator = course.createdBy === userId;
+
+    if (!isCreator) {
+      // 3. Check administrator role and explicit delete permission.
+      const [permission] = await db
+        .select()
+        .from(courseMembers)
+        .where(
+          and(
+            eq(courseMembers.courseId, courseId),
+            eq(courseMembers.userId, userId),
+            eq(courseMembers.role, "administrator"),
+            eq(courseMembers.canDelete, true)
+          )
+        )
+        .limit(1);
+
+      if (!permission) {
+        return reply.code(403).send({
+          message: "You do not have permission to delete this course",
+        });
+      }
+    }
+
+    // 4. Delete the course.
+    await db
+      .delete(courses)
+      .where(eq(courses.id, courseId));
+
+    return {
+      message: "Course deleted successfully",
+    };
+  }
+);
+app.patch<{
+  Params: { id: string; userId: string };
+  Body: { canDelete: boolean };
+}>(
+  "/courses/:id/members/:userId/permissions",
+  {
+    preHandler: authenticate,
+    schema: {
+      params: {
+        type: "object",
+        required: ["id", "userId"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          userId: { type: "string", format: "uuid" },
+        },
+      },
+      body: {
+        type: "object",
+        required: ["canDelete"],
+        additionalProperties: false,
+        properties: {
+          canDelete: { type: "boolean" },
+        },
+      },
+    },
+  },
+  async (request, reply) => {
+    const creatorId = request.user.id;
+    const courseId = request.params.id;
+    const memberUserId = request.params.userId;
+    const { canDelete } = request.body;
+
+    // 1. Confirm that the course exists and requester is its creator.
+    const [course] = await db
+      .select()
+      .from(courses)
+      .where(
+        and(
+          eq(courses.id, courseId),
+          eq(courses.createdBy, creatorId)
+        )
+      )
+      .limit(1);
+
+    if (!course) {
+      return reply.code(404).send({
+        message: "Course not found or you are not the creator",
+      });
+    }
+
+    // 2. Update permission only for an administrator.
+    const [updatedMember] = await db
+      .update(courseMembers)
+      .set({ canDelete })
+      .where(
+        and(
+          eq(courseMembers.courseId, courseId),
+          eq(courseMembers.userId, memberUserId),
+          eq(courseMembers.role, "administrator")
+        )
+      )
+      .returning();
+
+    if (!updatedMember) {
+      return reply.code(404).send({
+        message: "Administrator not found in this course",
+      });
+    }
+
+    return {
+      message: canDelete
+        ? "Deletion permission granted successfully"
+        : "Deletion permission revoked successfully",
+      member: updatedMember,
     };
   }
 );
